@@ -1,0 +1,112 @@
+name: Immersive V2 QA
+on:
+  push:
+    branches: [immersive-v2]
+    paths: ['index.html','.github/workflows/v2-qa.yml']
+permissions:
+  contents: read
+jobs:
+  qa:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Static checks
+        run: |
+          git show origin/checkpoint-before-v2:index.html > baseline.html
+          python - <<'PY'
+          from pathlib import Path
+          import re
+          a=Path('index.html').read_text()
+          scripts=re.findall(r'<script>(.*?)</script>',a,re.S)
+          assert len(scripts)==1
+          Path('/tmp/v2-check.js').write_text(scripts[0])
+          assert 'corporateLogo' in a and 'v2RoughSource' in a and 'v2HdrSource' in a
+          print('STATIC_PASS',len(a))
+          PY
+          node --check /tmp/v2-check.js
+      - name: Install browser test runner
+        run: |
+          npm install --no-save --no-audit --no-fund playwright
+          npx playwright install chromium
+      - name: Exercise site and compare engineering outputs
+        run: |
+          cat > qa.cjs <<'JS'
+          const { chromium } = require('playwright');
+          const assert = require('node:assert/strict');
+          const path = require('node:path');
+          const fs = require('node:fs');
+          (async()=>{
+            const browser=await chromium.launch({headless:true,args:['--no-sandbox','--use-angle=swiftshader','--enable-unsafe-swiftshader']});
+            const url='file://'+path.resolve('index.html');
+            const old='file://'+path.resolve('baseline.html');
+            const page=await browser.newPage({viewport:{width:1440,height:900},reducedMotion:'reduce'});
+            let errors=[]; page.on('pageerror',e=>errors.push(e.message));
+            const cases={
+              fan:{q:50,dp:200,h:8000,price:.104,e0:55,e1:72,motor:94,drive:96,factor:''},
+              hx:{mh:23,mc:21,thi:178,tci:92,cph:2.5,cpc:2.3,a:305,u0:199,u1:265,dp:20000,rho:810,pump:72,side:'cold',util:65,heater:84,h:8000,fuel:7.75/293.07107,elec:.104,om:8500},
+              fs:{duty:12500,e0:78,e1:81,h:8000,hv:10.6,fuel:7.75/293.07107,aux:7,elec:.104,cost:16500,factor:''}
+            };
+            await page.goto(old); await page.waitForFunction(()=>!!window.ENG); 
+            const oldValues=await page.evaluate(c=>Object.fromEntries(Object.entries(c).map(([k,v])=>[k,ENG[k](v)])),cases);
+            await page.goto(url); await page.locator('.v2Chapters').waitFor();
+            const newValues=await page.evaluate(c=>Object.fromEntries(Object.entries(c).map(([k,v])=>[k,ENG[k](v)])),cases);
+            assert.deepEqual(newValues,oldValues);console.log('PASS numerical regression: 3 complete result objects identical');
+            assert.equal(await page.locator('.corporateLogo').count(),2);
+            await page.locator('[data-v2-light]').click();assert.equal(await page.locator('.home').getAttribute('data-light'),'day');
+            await page.locator('[data-v2-light]').click();assert.equal(await page.locator('.home').getAttribute('data-light'),'studio');
+            await page.waitForTimeout(600);
+            await page.screenshot({path:'home.jpg',type:'jpeg',quality:74});
+            console.log('PASS home / official logos / lighting',await page.locator('.world').getAttribute('class'));
+            for(const key of ['fan','hx','fs']){
+              await page.locator('.brand').click(); await page.locator('[data-v2-route='+key+']').click();
+              await page.waitForSelector('body.page-'+key+' .v2Inspection');
+              await page.locator('.v2Inspection [data-action=trans]').click(); 
+              assert.equal(await page.locator('.v2Inspection [data-action=trans]').getAttribute('aria-pressed'),'true');
+              await page.locator('.v2Inspection [data-action=thermal]').click();
+              assert.equal(await page.locator('.v2Inspection [data-action=thermal]').getAttribute('aria-pressed'),'true');
+              await page.locator('.v2Inspection [data-action=explode]').click();
+              assert.equal(await page.locator('.v2Inspection [data-action=explode]').getAttribute('aria-pressed'),'true');
+              await page.locator('.v2Inspection [data-action=explode]').click();
+              await page.locator('[data-calc]').click();await page.locator('.v2Signal').waitFor();
+              const original=await page.locator('.bigNum').textContent();
+              const inp=page.locator('[data-input='+({fan:'e1',hx:'u1',fs:'e1'}[key])+']');
+              await inp.fill({fan:'68',hx:'250',fs:'80'}[key]);await inp.dispatchEvent('input');
+              assert.notEqual(await page.locator('.bigNum').textContent(),original);
+              await page.locator('.v2Signal button').click();await page.locator('.v2Scenario').waitFor();
+              assert.match(await page.locator('.v2Scenario').textContent(),/Calculated comparison/);
+              await page.screenshot({path:key+'.jpg',type:'jpeg',quality:72});
+              console.log('PASS lab, X-ray, thermal, explode, calculator, scenario bridge:',key);
+            }
+            await page.locator('.brand').click();
+            await page.locator('[data-present]').first().click();await page.locator('#presenter').waitFor();
+            await page.locator('[data-step="1"]').click();assert.match(await page.locator('#presenter b').textContent(),/2 \/ 12/);
+            await page.locator('[data-exit]').click();console.log('PASS presentation navigation');
+            assert.deepEqual(errors,[]);
+            const mobile=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true,reducedMotion:'reduce'});
+            mobile.on('pageerror',e=>errors.push(e.message));
+            await mobile.goto(url);await mobile.locator('.v2Chapters').waitFor();
+            const dims=await mobile.evaluate(()=>({w:innerWidth,scroll:document.documentElement.scrollWidth}));
+            assert(dims.scroll<=dims.w+2,JSON.stringify(dims));await mobile.screenshot({path:'mobile.jpg',type:'jpeg',quality:75,fullPage:true});
+            await mobile.locator('[data-v2-route=fan]').click();await mobile.locator('.v2Inspection').waitFor();
+            const labdims=await mobile.evaluate(()=>({w:innerWidth,scroll:document.documentElement.scrollWidth}));
+            assert(labdims.scroll<=labdims.w+2,JSON.stringify(labdims));
+            assert.deepEqual(errors,[]);console.log('PASS mobile 390 px / no horizontal overflow; zero JS errors');
+            await browser.close();console.log('ALL_QA_PASS');
+          })().catch(e=>{console.error(e);process.exit(1)});
+          JS
+          node qa.cjs
+      - name: Save QA screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: v2-browser-screens
+          path: |
+            home.jpg
+            fan.jpg
+            hx.jpg
+            fs.jpg
+            mobile.jpg
+          if-no-files-found: ignore
