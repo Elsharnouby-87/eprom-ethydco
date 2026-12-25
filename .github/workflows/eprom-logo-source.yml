@@ -11,14 +11,33 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - name: Inspect official public website logo links
+      - name: Retrieve official logo and lossless still
         run: |
+          python -m pip install --quiet pillow
           python - <<'PY'
-          import urllib.request, re, html
-          url = 'https://eprom.com.eg/'
-          req = urllib.request.Request(url, headers={'User-Agent':'Mozilla/5.0'})
-          source = urllib.request.urlopen(req,timeout=30).read().decode('utf-8','replace')
-          for tag in re.findall(r'<(?:img|link|a)\b[^>]*>',source,re.I):
-              if 'logo' in tag.lower() or 'site-icon' in tag.lower():
-                  print(html.unescape(tag)[:2000])
+          import urllib.request, io, base64
+          from PIL import Image, ImageSequence
+          url = 'https://eprom.com.eg/wp-content/uploads/2024/07/epromlogo-scaled.gif'
+          raw = urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':'Mozilla/5.0'}),timeout=30).read()
+          im = Image.open(io.BytesIO(raw))
+          print('LOGO_META', im.size, 'frames', getattr(im,'n_frames',1), 'original bytes',len(raw))
+          # Choose the complete frame with the greatest count of colored, visible logo pixels.
+          best = None
+          score = -1
+          for i,frame in enumerate(ImageSequence.Iterator(im)):
+              rgba=frame.convert('RGBA')
+              preview=rgba.copy()
+              preview.thumbnail((320,80))
+              n=sum(1 for r,g,b,a in preview.getdata() if a>100 and max(r,g,b)-min(r,g,b)>45 and max(r,g,b)>75)
+              if n>=score:
+                  best=rgba.copy()
+                  score=n
+                  selected=i
+          buf=io.BytesIO()
+          best.save(buf,format='PNG',optimize=True)
+          data=base64.b64encode(buf.getvalue()).decode()
+          print('LOGO_SELECTED',selected,'size',best.size,'score',score,'PNG_BYTES',len(buf.getvalue()))
+          for j in range(0,len(data),2000):
+              print('LOGO_CHUNK:'+data[j:j+2000])
+          print('LOGO_END')
           PY
