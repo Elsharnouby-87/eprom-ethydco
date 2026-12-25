@@ -1,0 +1,49 @@
+name: V2 licensed asset acquisition
+on:
+  push:
+    branches: [immersive-v2]
+    paths: ['.github/workflows/v2-assets.yml']
+permissions:
+  contents: read
+jobs:
+  sources:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fetch CC0 asset samples
+        run: |
+          python -m pip install -q pillow numpy opencv-python-headless
+          python - <<'PY'
+          import urllib.request, json, io, base64, zipfile
+          from PIL import Image
+          import numpy as np, cv2
+          agent='EPROM-ETHYDCO-V2/2.0 (industrial visualization)'
+          def get(url):
+              return urllib.request.urlopen(urllib.request.Request(url,headers={'User-Agent':agent}),timeout=35).read()
+          def emit(name,data):
+              b=base64.b64encode(data).decode()
+              for i in range(0,len(b),1800): print('ASSET_'+name+':'+b[i:i+1800])
+              print('END_'+name,len(b))
+          try:
+              data=json.loads(get('https://api.polyhaven.com/files/studio_small_03'))
+              f=data['hdri']['1k']['hdr']; print('SOURCE_HDR',f['url'])
+              hdr=cv2.imdecode(np.frombuffer(get(f['url']),np.uint8),cv2.IMREAD_UNCHANGED)
+              assert hdr is not None and hdr.ndim==3
+              hdr=cv2.resize(hdr,(128,64),interpolation=cv2.INTER_AREA)[:,:,::-1]
+              hdr=np.clip(hdr,0,32)
+              # RGBE quantization retains a wide lighting range.
+              m=np.maximum(hdr.max(axis=2),1e-9); ex=np.floor(np.log2(m))+1
+              rgb=np.clip(hdr*256/np.exp2(ex[:,:,None]),0,255).astype('uint8')
+              emit('HDR',np.dstack([rgb,np.clip(ex+128,0,255).astype('uint8')]).tobytes())
+          except Exception as e: print('HDR_ERROR',repr(e))
+          try:
+              # Choose published CC0 metal material; extract its roughness channel.
+              asset='Metal032'
+              url='https://ambientcg.com/get?file='+asset+'_1K-JPG.zip'
+              raw=get(url); z=zipfile.ZipFile(io.BytesIO(raw))
+              n=next(x for x in z.namelist() if 'roughness' in x.lower() and x.lower().endswith('.jpg'))
+              im=Image.open(io.BytesIO(z.read(n))).convert('L').resize((256,256))
+              out=io.BytesIO(); im.save(out,format='JPEG',quality=76,optimize=True)
+              print('SOURCE_ROUGH',url,n); emit('ROUGH',out.getvalue())
+          except Exception as e: print('ROUGH_ERROR',repr(e))
+          PY
