@@ -1,0 +1,24 @@
+name: Verify EPROM official branding asset
+on:
+  push:
+    paths:
+      - '.github/workflows/eprom-logo-source.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Inspect official public website logo links
+        run: |
+          python - <<'PY'
+          import urllib.request, re, html
+          url = 'https://eprom.com.eg/'
+          req = urllib.request.Request(url, headers={'User-Agent':'Mozilla/5.0'})
+          source = urllib.request.urlopen(req,timeout=30).read().decode('utf-8','replace')
+          for tag in re.findall(r'<(?:img|link|a)\b[^>]*>',source,re.I):
+              if 'logo' in tag.lower() or 'site-icon' in tag.lower():
+                  print(html.unescape(tag)[:2000])
+          PY
