@@ -1,0 +1,58 @@
+name: Inspect official brand assets
+on:
+  push:
+    paths:
+      - '.github/workflows/verify-brand-assets.yml'
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Inspect official public source
+        run: |
+          python -m pip install --quiet pillow pymupdf
+          python - <<'PY'
+          import urllib.request, re, html, io, base64
+          from urllib.parse import urljoin
+          from PIL import Image
+          import fitz
+          def get(u):
+              return urllib.request.urlopen(urllib.request.Request(u,headers={'User-Agent':'Mozilla/5.0'}),timeout=25).read()
+          url='https://www.ethydco-eg.com/en/'
+          source=get(url).decode('utf-8','replace')
+          urls=[]
+          for tag in re.findall(r'<(?:img|link|a|source)\b[^>]*>',source,re.I):
+              if 'logo' in tag.lower():
+                  print('TAG',html.unescape(tag)[:1000])
+                  for u in re.findall(r'(?:src|href|data-src)=["\']([^"\']+)["\']',tag,re.I):
+                      u=urljoin(url,html.unescape(u))
+                      if u not in urls and re.search(r'\.(png|jpg|jpeg|svg|gif|webp)(?:\?|$)',u,re.I):
+                          urls.append(u)
+          def emit(name,im):
+              im=im.convert('RGBA')
+              print('META',name,im.size,im.getextrema()[3])
+              # Retain original geometry; quantization keeps the self-contained page compact.
+              im=im.quantize(colors=256,method=Image.Quantize.FASTOCTREE)
+              buf=io.BytesIO(); im.save(buf,format='PNG',optimize=True)
+              s=base64.b64encode(buf.getvalue()).decode()
+              for j in range(0,len(s),2000): print('ASSET_'+name+':'+s[j:j+2000])
+              print('END_'+name,len(s))
+          for i,u in enumerate(urls[:8]):
+              try:
+                  raw=get(u); print('URL',i,u,'BYTES',len(raw))
+                  if u.lower().split('?')[0].endswith('.svg'):
+                      print('SVG_'+str(i)+':'+base64.b64encode(raw).decode())
+                  else:
+                      im=Image.open(io.BytesIO(raw)); emit('ETH'+str(i),im)
+              except Exception as e: print('ERR',i,str(e))
+          try:
+              doc=fitz.open(stream=get('https://www.ethydco-eg.com/public/files/pdf/17312368841247828597.pdf'),filetype='pdf')
+              p=doc[0]; w,h=p.rect.width,p.rect.height
+              clip=fitz.Rect(w*.09,h*.108,w*.85,h*.277)
+              pix=p.get_pixmap(matrix=fitz.Matrix(6,6),clip=clip,alpha=True)
+              emit('PDF',Image.open(io.BytesIO(pix.tobytes('png'))))
+              print('PDF_RECT',p.rect,'CLIP',clip,'DRAWINGS',len(p.get_drawings()))
+          except Exception as e: print('PDF_ERROR',str(e))
+          PY
